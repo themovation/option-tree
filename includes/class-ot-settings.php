@@ -978,6 +978,11 @@ if ( ! class_exists( 'OT_Settings' ) ) {
 						// Verify page.
 						if ( isset( $_GET['page'] ) && $_GET['page'] === $page['menu_slug'] ) {
 
+							// A nonce does not grant the page's capability.
+							if ( ! current_user_can( $page['capability'] ) ) {
+								return false;
+							}
+
 							// Reset options.
 							delete_option( $option['id'] );
 						}

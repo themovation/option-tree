@@ -1066,7 +1066,7 @@ if ( ! function_exists( 'ot_default_settings' ) ) {
 
 				$old_settings = wp_cache_get( 'old_settings', 'option_tree' );
 				if ( false === $old_settings ) {
-					$old_settings = $wpdb->get_results( "SELECT * FROM ${table_name} ORDER BY item_sort ASC" ); // phpcs:ignore
+					$old_settings = $wpdb->get_results( "SELECT * FROM {$table_name} ORDER BY item_sort ASC" ); // phpcs:ignore
 					wp_cache_set( 'old_settings', $old_settings, 'option_tree', 86400 );
 				}
 
@@ -1250,6 +1250,10 @@ if ( ! function_exists( 'ot_import' ) ) {
 	 */
 	function ot_import() {
 
+		if ( ! current_user_can( apply_filters( 'ot_theme_options_capability', 'edit_theme_options' ) ) ) {
+			return false;
+		}
+
 		// Check and verify import settings nonce.
 		if ( isset( $_POST['import_settings_nonce'] ) && wp_verify_nonce( $_POST['import_settings_nonce'], 'import_settings_form' ) ) { // phpcs:ignore
 
@@ -1429,6 +1433,10 @@ if ( ! function_exists( 'ot_export' ) ) {
 	 * @since  2.0.8
 	 */
 	function ot_export() {
+
+		if ( ! current_user_can( apply_filters( 'ot_theme_options_capability', 'edit_theme_options' ) ) ) {
+			return false;
+		}
 
 		// Check and verify export settings file nonce.
 		if ( isset( $_POST['export_settings_file_nonce'] ) && wp_verify_nonce( $_POST['export_settings_file_nonce'], 'export_settings_file_form' ) ) { // phpcs:ignore
@@ -1718,6 +1726,10 @@ if ( ! function_exists( 'ot_save_settings' ) ) {
 	 * @since  2.0
 	 */
 	function ot_save_settings() {
+
+		if ( ! current_user_can( apply_filters( 'ot_theme_options_capability', 'edit_theme_options' ) ) ) {
+			return false;
+		}
 
 		// Check and verify import settings nonce.
 		if ( isset( $_POST['option_tree_settings_nonce'] ) && wp_verify_nonce( $_POST['option_tree_settings_nonce'], 'option_tree_settings_form' ) ) { // phpcs:ignore
@@ -2013,6 +2025,10 @@ if ( ! function_exists( 'ot_modify_layouts' ) ) {
 	 * @since  2.0
 	 */
 	function ot_modify_layouts() {
+
+		if ( ! current_user_can( apply_filters( 'ot_theme_options_capability', 'edit_theme_options' ) ) ) {
+			return false;
+		}
 
 		// Check and verify modify layouts nonce.
 		if ( isset( $_POST['option_tree_modify_layouts_nonce'] ) && wp_verify_nonce( $_POST['option_tree_modify_layouts_nonce'], 'option_tree_modify_layouts_form' ) ) { // phpcs:ignore
@@ -5036,6 +5052,37 @@ if ( ! function_exists( 'ot_encode' ) ) {
 	}
 }
 
+/**
+ * Read legacy array exports without instantiating any PHP classes.
+ * Reject objects at every depth, including incomplete objects and cycles.
+ * PHP before 7.0 cannot disable class loading, so decoding fails closed there.
+ */
+if ( ! function_exists( 'ot_safe_unserialize_array' ) ) {
+	function ot_safe_unserialize_array( $serialized ) {
+		if ( PHP_VERSION_ID < 70000 || ! is_string( $serialized ) || ! is_serialized( $serialized ) ) {
+			return array();
+		}
+		$value = @unserialize( $serialized, array( 'allowed_classes' => false ) ); // phpcs:ignore
+		return is_array( $value ) && ot_is_safe_array_value( $value ) ? $value : array();
+	}
+}
+
+if ( ! function_exists( 'ot_is_safe_array_value' ) ) {
+	function ot_is_safe_array_value( $value, $depth = 0 ) {
+		if ( $depth > 64 || is_object( $value ) || is_resource( $value ) ) {
+			return false;
+		}
+		if ( is_array( $value ) ) {
+			foreach ( $value as $item ) {
+				if ( ! ot_is_safe_array_value( $item, $depth + 1 ) ) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+}
+
 if ( ! function_exists( 'ot_decode' ) ) {
 
 	/**
@@ -5050,28 +5097,11 @@ if ( ! function_exists( 'ot_decode' ) ) {
 	 */
 	function ot_decode( $value ) {
 
-		$fallback = array();
-		$decoded  = base64_decode( $value ); // phpcs:ignore
-
-		// Search for an array.
-		preg_match( '/a:\d+:{.*?}/', $decoded, $array_matches, PREG_OFFSET_CAPTURE, 0 );
-
-		// Search for an object.
-		preg_match( '/O|C:\+?\d+:"[a-z0-9_]+":\+?\d+:/i', $decoded, $obj_matches, PREG_OFFSET_CAPTURE, 0 );
-
-		// Prevent object injection or non arrays.
-		if ( $obj_matches || ! $array_matches ) {
-			return $fallback;
+		if ( ! is_string( $value ) ) {
+			return array();
 		}
-
-		// Convert the options to an array.
-		$decoded = maybe_unserialize( $decoded );
-
-		if ( is_array( $decoded ) ) {
-			return $decoded;
-		}
-
-		return $fallback;
+		$decoded = base64_decode( $value, true );
+		return false === $decoded ? array() : ot_safe_unserialize_array( $decoded );
 	}
 }
 
@@ -5090,20 +5120,8 @@ if ( ! function_exists( 'ot_filter_std_value' ) ) {
 	 */
 	function ot_filter_std_value( $value = '', $std = '' ) {
 
-		if ( is_string( $std ) && ! empty( $std ) ) {
-
-			// Search for an array.
-			preg_match( '/a:\d+:{.*?}/', $std, $array_matches, PREG_OFFSET_CAPTURE, 0 );
-
-			// Search for an object.
-			preg_match( '/O:\d+:"[a-z0-9_]+":\d+:{.*?}/i', $std, $obj_matches, PREG_OFFSET_CAPTURE, 0 );
-
-			// Prevent object injection.
-			if ( $array_matches && ! $obj_matches ) {
-				$std = maybe_unserialize( $std );
-			} elseif ( $obj_matches ) {
-				$std = '';
-			}
+		if ( is_string( $std ) && preg_match( '/^(?:a|O|C|E):/', trim( $std ) ) ) {
+			$std = ot_safe_unserialize_array( $std );
 		}
 
 		if ( is_array( $value ) && is_array( $std ) ) {
